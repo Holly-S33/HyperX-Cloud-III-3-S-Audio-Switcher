@@ -1,74 +1,32 @@
-# AudioSwitch.ps1
-# Monitors the HyperX Cloud III S Wireless headset connection state and
-# automatically switches the Windows default audio output device accordingly.
-#
-# Requires:
-#   - AudioDeviceCmdlets PowerShell module
-#   - Python 3 with pywinusb installed
-#   - hyperx_status.py in the same directory as this script
-#
-# Usage:
-#   Run directly:   powershell -ExecutionPolicy Bypass -File AudioSwitch.ps1
-#   Silently:       powershell -WindowStyle Hidden -ExecutionPolicy Bypass -File AudioSwitch.ps1
-
-param (
-    [string]$HyperXName   = "HyperX Cloud III S Wireless",
-    [string]$FallbackName = "VG248",
-    [int]$CheckInterval   = 3
-)
-
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
-$PythonScript = Join-Path $ScriptDir "hyperx_status.py"
-$LogFile = Join-Path $ScriptDir "AudioSwitch.log"
-
-function Write-Log {
-    param([string]$Message)
-    $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $Message"
-    Add-Content -Path $LogFile -Value $line
-}
-
+﻿param([switch]$Check, [string]$ConfigPath)
+$ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\Playback.ps1"
+$runtime = Join-Path (Split-Path $PSScriptRoot) '.runtime'
+if (!$ConfigPath) { $ConfigPath = "$runtime\config.json" }
+$config = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+Import-Module "$runtime\audio\AudioDeviceCmdlets.psd1"
+$previousPath = $env:PYTHONPATH
 try {
-    Import-Module AudioDeviceCmdlets -ErrorAction Stop
-} catch {
-    Write-Log "FATAL: AudioDeviceCmdlets module not found. Run install.ps1 first."
-    exit 1
-}
-
-if (-not (Test-Path $PythonScript)) {
-    Write-Log "FATAL: hyperx_status.py not found at $PythonScript"
-    exit 1
-}
-
-Write-Log "Audio monitor started. HyperX='$HyperXName' Fallback='$FallbackName' Interval=${CheckInterval}s"
-
-$hyperxActive = $false
-
-while ($true) {
-    try {
-        $devices        = Get-AudioDevice -List | Where-Object { $_.Type -eq "Playback" }
-        $hyperxDevice   = $devices | Where-Object { $_.Name -like "*$HyperXName*" } | Select-Object -First 1
-        $fallbackDevice = $devices | Where-Object { $_.Name -like "*$FallbackName*" } | Select-Object -First 1
-
-        $result      = & python3 $PythonScript 2>$null
-        $isConnected = ($result -eq "1")
-
-        if ($isConnected -and -not $hyperxActive) {
-            Write-Log "HyperX connected — switching to headset"
-            if ($hyperxDevice) {
-                Set-AudioDevice -Index $hyperxDevice.Index | Out-Null
+    $env:PYTHONPATH = $runtime
+    $lastState = $null
+    $lastErrorText = ''
+    do {
+        try {
+            $state = & $config.Python -B -s "$PSScriptRoot\hyperx_status.py"
+            if ($LASTEXITCODE -ne 0 -or $state -notin '0','1') { throw 'Headset status unavailable' }
+            if ($state -ne $lastState) {
+                Invoke-PlaybackRoute $config $state -Check:$Check
+                if ($Check) { return }
+                $lastState = $state
             }
-            $hyperxActive = $true
-        }
-        elseif (-not $isConnected -and $hyperxActive) {
-            Write-Log "HyperX disconnected — switching to fallback"
-            if ($fallbackDevice) {
-                Set-AudioDevice -Index $fallbackDevice.Index | Out-Null
+            $lastErrorText = ''
+        } catch {
+            if ($Check) { throw }
+            if ($lastErrorText -ne $_.Exception.Message) {
+                $lastErrorText = $_.Exception.Message
+                Add-Content -LiteralPath "$runtime\AudioSwitch.log" -Value "$(Get-Date -Format s) $lastErrorText"
             }
-            $hyperxActive = $false
         }
-    } catch {
-        Write-Log "ERROR: $_"
-    }
-
-    Start-Sleep -Seconds $CheckInterval
-}
+        Start-Sleep -Seconds 3
+    } while ($true)
+} finally { $env:PYTHONPATH = $previousPath }

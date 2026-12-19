@@ -1,36 +1,12 @@
-# uninstall.ps1
-# Removes the HyperX Audio Switcher scheduled task and optionally deletes files.
-
-#Requires -RunAsAdministrator
-
-$taskName = "HyperX Audio Switch"
-
-Write-Host ""
-Write-Host "Uninstalling HyperX Audio Switcher..." -ForegroundColor Yellow
-
-# Stop and remove scheduled task
-$task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+﻿$ErrorActionPreference = 'Stop'
+$name = 'HyperX Audio Switch'
+$task = Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $name
 if ($task) {
-    Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
-    Write-Host "Scheduled task '$taskName' removed." -ForegroundColor Green
-} else {
-    Write-Host "Scheduled task '$taskName' not found, skipping." -ForegroundColor Gray
-}
-
-# Optionally delete files
-$delete = Read-Host "Delete installed files too? (y/N)"
-if ($delete -match "^[Yy]$") {
-    $dest = Read-Host "Enter install directory (default: C:\Scripts\HyperX Audio Switcher)"
-    if ([string]::IsNullOrWhiteSpace($dest)) { $dest = "C:\Scripts\HyperX Audio Switcher" }
-    if (Test-Path $dest) {
-        Remove-Item $dest -Recurse -Force
-        Write-Host "Files deleted from $dest" -ForegroundColor Green
-    } else {
-        Write-Host "Directory not found: $dest" -ForegroundColor Gray
+    $path = Join-Path $PSScriptRoot 'src\AudioSwitch.ps1'
+    if ($task.Actions.Count -ne 1 -or !$task.Actions[0].Arguments.EndsWith(' -File "' + $path + '"', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Task belongs to another installation. Review it in Task Scheduler.'
     }
+    Stop-ScheduledTask -InputObject $task
+    Unregister-ScheduledTask -InputObject $task -Confirm:$false
 }
-
-Write-Host ""
-Write-Host "Uninstall complete." -ForegroundColor Cyan
-Write-Host ""
+Write-Host 'Auto-start disabled. Local files retained in .runtime.'

@@ -1,120 +1,59 @@
-# install.ps1
-# Automated installer for HyperX Audio Switcher
-# Run as Administrator
-
-#Requires -RunAsAdministrator
-
-$ErrorActionPreference = "Stop"
-
-Write-Host ""
-Write-Host "================================================" -ForegroundColor Cyan
-Write-Host "   HyperX Cloud III S Wireless Audio Switcher  " -ForegroundColor Cyan
-Write-Host "                  Installer                     " -ForegroundColor Cyan
-Write-Host "================================================" -ForegroundColor Cyan
-Write-Host ""
-
-# ── 1. Check Python ──────────────────────────────────────────────────────────
-Write-Host "[1/5] Checking Python 3..." -ForegroundColor Yellow
+﻿param(
+    [string]$HyperXName = 'HyperX Cloud III S Wireless',
+    [string]$FallbackName = '扬声器 (Realtek(R) Audio)',
+    [string]$Python = 'python.exe',
+    [switch]$AutoStart
+)
+$ErrorActionPreference = 'Stop'
+$runtime = Join-Path $PSScriptRoot '.runtime'
+New-Item -ItemType Directory -Path $runtime -Force | Out-Null
+$exe = (Get-Command $Python -CommandType Application | Select-Object -First 1).Source
+if (!$exe -or $exe -like '*\WindowsApps\*') { throw 'Specify -Python with a Python 3 executable path' }
+& $exe -c 'import sys; sys.exit(sys.version_info < (3,8))'
+if ($LASTEXITCODE -ne 0) { throw 'Python 3.8+ required' }
+if (!(Test-Path -LiteralPath "$runtime\pywinusb\hid\core.py")) {
+    & $exe -m pip install --target $runtime pywinusb==0.4.2
+    if ($LASTEXITCODE -ne 0) { throw 'pywinusb installation failed' }
+}
+$zip = "$runtime\audio.zip"
+if (!(Test-Path -LiteralPath $zip)) {
+    Invoke-WebRequest -UseBasicParsing 'https://www.powershellgallery.com/api/v2/package/AudioDeviceCmdlets/3.1.0.2' -OutFile $zip
+}
+if ((Get-FileHash -LiteralPath $zip).Hash -ne 'F4911B867C01FD6B391C51024131007598A81782A7B9D3AE77D6E266D5780DAC') {
+    throw 'Unexpected AudioDeviceCmdlets archive. Check .runtime\audio.zip'
+}
+if (!(Test-Path -LiteralPath "$runtime\audio\AudioDeviceCmdlets.psd1")) {
+    Expand-Archive -LiteralPath $zip -DestinationPath "$runtime\audio" -Force
+}
+Import-Module "$runtime\audio\AudioDeviceCmdlets.psd1"
+$devices = @(Get-AudioDevice -List | Where-Object Type -eq Playback)
+function Resolve-PlaybackId([string]$Name) {
+    $found = @($devices | Where-Object { $_.Name.IndexOf($Name, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+    if ($found.Count -ne 1) { throw "Expected one match for '$Name'. Available: $($devices.Name -join ', ')" }
+    $found[0].ID
+}
+$config = @{
+    Python = $exe
+    Headset = Resolve-PlaybackId $HyperXName
+    Fallback = Resolve-PlaybackId $FallbackName
+}
+if ($config.Headset -eq $config.Fallback) { throw 'Choose two different devices' }
+$scriptPath = Join-Path $PSScriptRoot 'src\AudioSwitch.ps1'
+$hostExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$candidate = Join-Path $runtime ([IO.Path]::GetRandomFileName())
 try {
-    $pyVersion = & python3 --version 2>&1
-    Write-Host "      Found: $pyVersion" -ForegroundColor Green
-} catch {
-    Write-Host "ERROR: python3 not found. Install Python 3 from https://www.python.org/downloads/" -ForegroundColor Red
-    exit 1
+    $config | ConvertTo-Json | Set-Content -LiteralPath $candidate -Encoding UTF8
+    & $hostExe -NoProfile -ExecutionPolicy RemoteSigned -File $scriptPath -Check -ConfigPath $candidate
+    if ($LASTEXITCODE -ne 0) { throw 'Check failed. No task created.' }
+    Move-Item -LiteralPath $candidate -Destination "$runtime\config.json" -Force
+} finally {
+    if (Test-Path -LiteralPath $candidate) { Remove-Item -LiteralPath $candidate }
 }
-
-# ── 2. Install Python dependency ─────────────────────────────────────────────
-Write-Host "[2/5] Installing pywinusb..." -ForegroundColor Yellow
-try {
-    & python3 -m pip install pywinusb --quiet
-    Write-Host "      pywinusb installed." -ForegroundColor Green
-} catch {
-    Write-Host "ERROR: Failed to install pywinusb. Run: pip install pywinusb" -ForegroundColor Red
-    exit 1
+if ($AutoStart) {
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $action = New-ScheduledTaskAction -Execute $hostExe -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "' + $scriptPath + '"')
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName 'HyperX Audio Switch' -Action $action -Trigger $trigger -Principal $principal -Settings $settings
 }
-
-# ── 3. Install PowerShell module ─────────────────────────────────────────────
-Write-Host "[3/5] Installing AudioDeviceCmdlets..." -ForegroundColor Yellow
-try {
-    if (-not (Get-Module -ListAvailable -Name AudioDeviceCmdlets)) {
-        Install-Module -Name AudioDeviceCmdlets -Force -Scope CurrentUser
-    }
-    Write-Host "      AudioDeviceCmdlets ready." -ForegroundColor Green
-} catch {
-    Write-Host "ERROR: Failed to install AudioDeviceCmdlets." -ForegroundColor Red
-    exit 1
-}
-
-# ── 4. Copy files ─────────────────────────────────────────────────────────────
-Write-Host "[4/5] Copying files..." -ForegroundColor Yellow
-
-$defaultDest = "C:\Scripts\HyperX Audio Switcher"
-$dest = Read-Host "      Install directory (press Enter for '$defaultDest')"
-if ([string]::IsNullOrWhiteSpace($dest)) { $dest = $defaultDest }
-
-if (-not (Test-Path $dest)) {
-    New-Item -ItemType Directory -Path $dest -Force | Out-Null
-}
-
-$srcDir = Join-Path $PSScriptRoot "src"
-Copy-Item "$srcDir\AudioSwitch.ps1" $dest -Force
-Copy-Item "$srcDir\hyperx_status.py" $dest -Force
-Write-Host "      Files copied to $dest" -ForegroundColor Green
-
-# ── 5. Configure device names ─────────────────────────────────────────────────
-Write-Host ""
-Write-Host "      Detecting audio devices..." -ForegroundColor Yellow
-Import-Module AudioDeviceCmdlets
-$playback = Get-AudioDevice -List | Where-Object { $_.Type -eq "Playback" }
-Write-Host ""
-Write-Host "      Available playback devices:" -ForegroundColor Cyan
-$playback | ForEach-Object { Write-Host "        [$($_.Index)] $($_.Name)" }
-Write-Host ""
-
-$hyperxName = Read-Host "      Enter part of your HyperX device name (default: 'HyperX Cloud III S Wireless')"
-if ([string]::IsNullOrWhiteSpace($hyperxName)) { $hyperxName = "HyperX Cloud III S Wireless" }
-
-$fallbackName = Read-Host "      Enter part of your fallback device name (default: 'VG248')"
-if ([string]::IsNullOrWhiteSpace($fallbackName)) { $fallbackName = "VG248" }
-
-# Patch AudioSwitch.ps1 with user values
-$switchScript = Join-Path $dest "AudioSwitch.ps1"
-(Get-Content $switchScript) `
-    -replace 'HyperXName\s+=\s+"[^"]*"', "HyperXName   = `"$hyperxName`"" `
-    -replace 'FallbackName\s+=\s+"[^"]*"', "FallbackName = `"$fallbackName`"" |
-    Set-Content $switchScript
-
-Write-Host "      Device names saved." -ForegroundColor Green
-
-# ── 6. Create scheduled task ──────────────────────────────────────────────────
-Write-Host "[5/5] Creating scheduled task..." -ForegroundColor Yellow
-
-$taskName = "HyperX Audio Switch"
-$psFile   = Join-Path $dest "AudioSwitch.ps1"
-
-Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-
-$action    = New-ScheduledTaskAction -Execute "powershell.exe" `
-               -Argument "-WindowStyle Hidden -ExecutionPolicy Bypass -File `"$psFile`""
-$trigger   = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0
-$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
-
-Register-ScheduledTask -TaskName $taskName `
-    -Action $action -Trigger $trigger -Settings $settings `
-    -Principal $principal -Force | Out-Null
-
-Write-Host "      Scheduled task '$taskName' created." -ForegroundColor Green
-
-# ── Done ──────────────────────────────────────────────────────────────────────
-Write-Host ""
-Write-Host "================================================" -ForegroundColor Cyan
-Write-Host "   Installation complete!" -ForegroundColor Green
-Write-Host ""
-Write-Host "   The switcher will start automatically on login." -ForegroundColor White
-Write-Host "   To start it now, run:" -ForegroundColor White
-Write-Host "   Start-ScheduledTask -TaskName '$taskName'" -ForegroundColor Yellow
-Write-Host ""
-Write-Host "   Logs: $dest\AudioSwitch.log" -ForegroundColor White
-Write-Host "================================================" -ForegroundColor Cyan
-Write-Host ""

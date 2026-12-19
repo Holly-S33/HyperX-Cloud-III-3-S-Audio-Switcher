@@ -1,80 +1,59 @@
-"""
-hyperx_status.py
-Queries the HyperX Cloud III S Wireless USB dongle via HID to detect
-whether the headset is currently connected to the dongle.
-
-Returns:
-    "1" — headset is connected (powered on and paired)
-    "0" — headset is disconnected (powered off or out of range)
-
-Discovery method:
-    USB traffic was captured with USBPcap/Wireshark while HyperX NGENUITY
-    was open. The dongle exposes a HID interface on usage page 0x1C0 with
-    report IDs 12 (0x0C) and 13 (0x0D). Sending report ID 12 with the
-    query bytes [0x0C, 0x02, 0x03, 0x01, 0x00, 0x02, ...] causes the dongle
-    to respond with byte[6] = 2 when the headset is connected, and 0 when not.
-"""
+﻿"""Print 1 (connected), 0 (disconnected), or exit 2 (unknown)."""
+import sys
+from threading import Event
 
 import pywinusb.hid as hid
-import sys
-import time
 
-VENDOR_ID   = 0x03F0  # HP, Inc (HyperX)
-PRODUCT_ID  = 0x06BE  # HyperX Cloud III S Wireless dongle
-USAGE_PAGE  = 0x1C0   # Vendor-defined interface carrying connection status
-REPORT_ID   = 12      # 0x0C — status query report
-CONNECTED   = 2       # byte[6] value when headset is on and connected
-
-result = [None]
+PRODUCTS = (0x02CC, 0x06BE)
+QUERY = [12, 2, 3, 1, 0, 2]
 
 
-def handler(data):
-    """Callback fired when the device sends an input report."""
-    if data[0] == REPORT_ID and result[0] is None:
-        result[0] = data[6]
+def decode(data):
+    if len(data) >= 7 and list(data[:6]) == QUERY:
+        return {0: 0, 2: 1}.get(data[6])
+
+
+def query(device):
+    ready = Event()
+    status = None
+
+    def handler(data):
+        nonlocal status
+        value = decode(data)
+        if value is not None:
+            status = value
+            ready.set()
+
+    try:
+        device.open()
+        caps = device.hid_caps
+        if caps.usage_page != 0x1C0 or caps.output_report_byte_length != 64:
+            return None
+        for report in device.find_output_reports():
+            if report.report_id == QUERY[0]:
+                device.set_raw_data_handler(handler)
+                report.send(QUERY + [0] * (64 - len(QUERY)))
+                return status if ready.wait(1) else None
+    finally:
+        device.close()
 
 
 def main():
-    all_devices = hid.HidDeviceFilter(
-        vendor_id=VENDOR_ID, product_id=PRODUCT_ID
-    ).get_devices()
-
-    if not all_devices:
-        print("0")  # Dongle not found at all
-        sys.exit(0)
-
-    for device in all_devices:
+    devices = hid.HidDeviceFilter(vendor_id=0x03F0).get_devices()
+    for device in devices:
+        if device.product_id not in PRODUCTS:
+            continue
         try:
-            device.open()
-            caps = device.hid_caps
-
-            if caps.usage_page == USAGE_PAGE:
-                device.set_raw_data_handler(handler)
-                out_reports = device.find_output_reports()
-
-                for r in out_reports:
-                    if r.report_id == REPORT_ID:
-                        buf = [0x00] * 64
-                        buf[0] = REPORT_ID
-                        buf[1] = 0x02
-                        buf[2] = 0x03
-                        buf[3] = 0x01
-                        buf[4] = 0x00
-                        buf[5] = 0x02
-                        r.send(buf)
-
-                time.sleep(1)
-
-            device.close()
-
-        except Exception:
-            try:
-                device.close()
-            except Exception:
-                pass
-
-    print("1" if result[0] is not None and result[0] >= CONNECTED else "0")
+            value = query(device)
+        except Exception as error:
+            print(error, file=sys.stderr)
+            continue
+        if value is not None:
+            print(value)
+            return 0
+    print("No valid headset response", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -1,175 +1,60 @@
-# HyperX Cloud III S Wireless — Auto Audio Switcher
+﻿# HyperX Cloud III S Wireless — Windows audio switcher
 
-Automatically switches your Windows default audio output device when your HyperX Cloud III S Wireless headset turns on or off. No more manually switching audio devices when you pick up or put down your headset.
+The USB receiver can remain visible to Windows while the headset is off.
+This monitor checks the wireless connection every three seconds and sets
+the default playback device on startup and on confirmed state changes.
+It leaves the microphone and communications default alone.
 
----
+## Setup
 
-## How It Works
-
-Windows treats the wireless USB dongle as a permanently active audio device — even when the headset is powered off. This means Windows never switches away from it automatically.
-
-This tool bypasses that by querying the dongle directly over HID (Human Interface Device protocol) to detect whether the headset is actually connected. It was reverse-engineered by capturing USB traffic between the dongle and HyperX NGENUITY using USBPcap and Wireshark.
-
-**Discovery summary:**
-- The dongle exposes a HID interface on usage page `0x1C0`
-- Sending a query report (`0x0C, 0x02, 0x03, 0x01, 0x00, 0x02...`) causes the dongle to respond
-- Response byte[6] = `2` → headset connected; `0` → headset disconnected
-- A PowerShell monitor loop calls the Python detector every 3 seconds and switches audio accordingly
-
----
-
-## Requirements
-*Or at least tested on the following.*
-- Windows 10 or 11
-- Python 3 — [python.org](https://www.python.org/downloads/)
-- PowerShell 5.1 or later (built into Windows)
-- HyperX Cloud III S Wireless headset
-
----
-
-## Installation
-
-### Automated (recommended)
-
-1. Clone or download this repo
-2. Open PowerShell **as Administrator**
-3. Run:
+Use Windows PowerShell 5.1 and Python 3.8+ in a trusted, user-owned checkout.
+Keep the checkout in place while auto-start is enabled. Run from the repository root
+as your normal Windows user with the USB receiver attached.
 
 ```powershell
 .\install.ps1
+.\src\AudioSwitch.ps1 -Check
 ```
 
-The installer will:
-- Install the `pywinusb` Python package
-- Install the `AudioDeviceCmdlets` PowerShell module
-- Ask where to install the files
-- Show your available audio devices and ask which to use
-- Create a scheduled task that starts the switcher silently at login
+Setup downloads pywinusb 0.4.2 and AudioDeviceCmdlets 3.1.0.2 into
+`.runtime` and checks the audio module archive against a pinned SHA-256.
+It saves the Python executable and two playback IDs in local JSON after
+a successful check. Neither command changes audio or registers a task.
 
-### Manual
-
-1. Install dependencies:
+The defaults match HyperX Cloud III S Wireless and 扬声器 (Realtek(R) Audio).
+For other devices supply unique literal substrings. A failed match lists playback names.
 
 ```powershell
-pip install pywinusb
-Install-Module -Name AudioDeviceCmdlets -Force -Scope CurrentUser
+.\install.ps1 -FallbackName 'Speakers' -Python 'C:\Python310\python.exe'
 ```
 
-2. Copy `src/AudioSwitch.ps1` and `src/hyperx_status.py` to a folder of your choice (e.g. `C:\Scripts\HyperX Audio Switcher\`)
+## Run
 
-3. Edit `AudioSwitch.ps1` and set your device names:
+Check with the headset on (expect State=1) and off (expect State=0).
+Run the monitor interactively with `.\src\AudioSwitch.ps1` and stop with Ctrl+C.
+To register a limited, current-user task for the next login, use
+`.\install.ps1 -AutoStart` with the same device and Python options as setup.
+An existing task is not silently replaced. Restart a running monitor after reconfiguration.
 
-```powershell
-param (
-    [string]$HyperXName   = "HyperX Cloud III S Wireless",  # part of your HyperX device name
-    [string]$FallbackName = "VG248",                         # part of your fallback device name
-    [int]$CheckInterval   = 3                                # seconds between checks
-)
-```
+Run `.\uninstall.ps1` to stop and unregister this checkout's task.
+It retains local files. After stopping all monitors, you can remove the
+checkout's .runtime directory to discard its configuration, logs and dependencies.
+Older installations in other folders must be reviewed separately in Task Scheduler.
 
-4. Find your exact device names by running:
+## Detection and diagnostics
 
-```powershell
-Import-Module AudioDeviceCmdlets
-Get-AudioDevice -List | Where-Object { $_.Type -eq "Playback" }
-```
+The detector targets USB 03F0:02CC and 03F0:06BE, HID usage page 0x1C0,
+64-byte output report 12. It sends the original status query
+`0C 02 03 01 00 02` and expects the same prefix followed by 2 (on) or 0 (off).
+The connected response was verified on 02CC. Verify other firmware before enabling auto-start.
+Unplugging the receiver, a timeout or an unexpected reply leaves playback unchanged.
+See .runtime/AudioSwitch.log for monitoring errors. The separate Cloud III script
+for 05B7 is not invoked by this monitor.
 
-5. Create the scheduled task:
+## Tests
 
-```powershell
-$action    = New-ScheduledTaskAction -Execute "powershell.exe" `
-               -Argument "-WindowStyle Hidden -ExecutionPolicy Bypass -File `"C:\Scripts\HyperX Audio Switcher\AudioSwitch.ps1`""
-$trigger   = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0
-$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
-
-Register-ScheduledTask -TaskName "HyperX Audio Switch" `
-    -Action $action -Trigger $trigger -Settings $settings `
-    -Principal $principal -Force
-```
-
-6. Start it immediately:
-
-```powershell
-Start-ScheduledTask -TaskName "HyperX Audio Switch"
-```
-
----
-
-## Configuration
-
-All configuration is done via parameters in `AudioSwitch.ps1`:
-
-| Parameter | Default | Description |
-|---|---|---|
-| `HyperXName` | `HyperX Cloud III S Wireless` | Partial name of the HyperX audio device |
-| `FallbackName` | `(f.e. VG248)` | Partial name of the fallback audio device |
-| `CheckInterval` | `3` | Seconds between connection checks |
-
-Partial name matching is used — you don't need the full device name.
-
----
-
-## Logs
-
-The switcher writes a log file to the same directory as `AudioSwitch.ps1`:
-
-```
-AudioSwitch.log
-```
-
-Example:
-```
-2026-06-27 18:32:40 Audio monitor started. HyperX='HyperX Cloud III S Wireless' Fallback='VG248' Interval=3s
-2026-06-27 18:33:01 HyperX connected — switching to headset
-2026-06-27 18:45:22 HyperX disconnected — switching to fallback
-```
-
----
-
-## Uninstall
-
-```powershell
-.\uninstall.ps1
-```
-
-Or manually:
-
-```powershell
-Unregister-ScheduledTask -TaskName "HyperX Audio Switch" -Confirm:$false
-```
-
----
-
-## Troubleshooting
-
-**Audio doesn't switch:**
-- Run `python3 hyperx_status.py` manually — it should print `1` when headset is on and `0` when off
-- Check `AudioSwitch.log` for errors
-
-**`pywinusb` import error:**
-- Run `pip install pywinusb` and make sure you're using the same Python that `python3` resolves to
-
-**Scheduled task does nothing:**
-- Open Task Scheduler, find "HyperX Audio Switch", check Last Run Result
-- Temporarily remove `-WindowStyle Hidden` from the task argument to see errors
-
-**Works when run manually but not from the task:**
-- Make sure the task principal matches your Windows username
-- Re-run `install.ps1` or recreate the task manually using the steps above
-
----
-
-## Compatibility
-
-| Device | Status |
-|---|---|
-| HyperX Cloud III S Wireless | ✅ Confirmed working |
-| Other HyperX wireless headsets | ⚠️ Untested — may work if VID/PID matches |
-
-The dongle VID/PID is `03F0:06BE` (HP, Inc). If you have a different HyperX wireless headset, open `hyperx_status.py` and update `VENDOR_ID` and `PRODUCT_ID`. You may also need to re-identify the correct usage page and report bytes using USBPcap.
-
----
+After setup, run `python -B tests/test_status.py` and
+`powershell.exe -NoProfile -File tests/routing.ps1`. Both use simulated device data.
 
 ## License
 
