@@ -5,26 +5,28 @@ import logging
 import sys
 from threading import Event
 import time
+from typing import Generator, Optional, Sequence
 
 import pywinusb.hid as hid
 
 PRODUCTS = (0x02CC, 0x06BE)
 QUERY = [12, 2, 3, 1, 0, 2]
 POLL_SECONDS = 3
-RETRY_SECONDS = 15
+RECONNECT_SECONDS = 15
 
 
-def decode(data):
+def decode(data: Sequence[int]) -> Optional[int]:
     if len(data) >= 7 and list(data[:6]) == QUERY:
         return {0: 0, 2: 1}.get(data[6])
+    return None
 
 
-def session(device):
+def session(device: hid.HidDevice, poll: int = POLL_SECONDS) -> Generator[int, None, None]:
     ready = Event()
     status = None
     unexpected = None
 
-    def handler(data):
+    def handler(data: Sequence[int]) -> None:
         nonlocal status, unexpected
         value = decode(data)
         if value is not None:
@@ -51,13 +53,16 @@ def session(device):
                 if unexpected is not None:
                     raise ValueError(f"Unexpected status reply: {unexpected}")
                 raise TimeoutError("No HID response within one second")
+            assert status is not None  # Only valid replies signal the event.
             yield status
-            time.sleep(POLL_SECONDS)
+            time.sleep(poll)
     finally:
         device.close()
 
 
-def readings():
+def readings(
+    poll: int = POLL_SECONDS, reconnect: int = RECONNECT_SECONDS
+) -> Generator[Optional[int], None, None]:
     last_problem = None
     while True:
         try:
@@ -69,7 +74,7 @@ def readings():
             devices = []
         for device in devices:
             try:
-                with closing(session(device)) as stream:
+                with closing(session(device, poll)) as stream:
                     for value in stream:
                         last_problem = None
                         yield value
@@ -79,10 +84,10 @@ def readings():
             logging.warning("%s", problem)
             last_problem = problem
         yield None
-        time.sleep(RETRY_SECONDS)
+        time.sleep(reconnect)
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--count", type=int, default=1, help="0 streams indefinitely")
     count = parser.parse_args().count
@@ -99,6 +104,7 @@ def main():
             print("unknown" if value is None else value, flush=True)
             if index == count:
                 return 2 if failed else 0
+    return 2
 
 
 if __name__ == "__main__":

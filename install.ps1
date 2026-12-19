@@ -38,6 +38,13 @@ $config = @{
     Fallback = Resolve-PlaybackId $FallbackName
 }
 if ($config.Headset -eq $config.Fallback) { throw 'Choose two different devices' }
+$configPath = Join-Path $runtime 'config.json'
+if (Test-Path -LiteralPath $configPath) {
+    $saved = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($key in 'PollInterval','ReconnectInterval','RetryDelays') {
+        if ($saved.PSObject.Properties[$key]) { $config[$key] = $saved.$key }
+    }
+}
 $scriptPath = Join-Path $PSScriptRoot 'src\AudioSwitch.ps1'
 $hostExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 $candidate = Join-Path $runtime ([IO.Path]::GetRandomFileName())
@@ -45,7 +52,7 @@ try {
     $config | ConvertTo-Json | Set-Content -LiteralPath $candidate -Encoding UTF8
     & $hostExe -NoProfile -ExecutionPolicy RemoteSigned -File $scriptPath -Check -ConfigPath $candidate
     if ($LASTEXITCODE -ne 0) { throw 'Check failed. No task created.' }
-    Move-Item -LiteralPath $candidate -Destination "$runtime\config.json" -Force
+    Move-Item -LiteralPath $candidate -Destination $configPath -Force
 } finally {
     if (Test-Path -LiteralPath $candidate) { Remove-Item -LiteralPath $candidate }
 }

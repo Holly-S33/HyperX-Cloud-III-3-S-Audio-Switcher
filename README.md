@@ -44,6 +44,22 @@ For other devices supply unique literal substrings. A failed match lists playbac
 .\install.ps1 -FallbackName 'Speakers' -Python 'C:\Python310\python.exe'
 ```
 
+## Optional timing settings
+
+The background monitor reads these optional fields from `.runtime/config.json`
+on startup. Existing configurations use the defaults below. To customize them,
+add the fields to the existing object alongside `Python`, `Headset` and `Fallback`.
+Setup preserves them when changing devices.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `PollInterval` | `3` | Seconds between headset queries |
+| `ReconnectInterval` | `15` | Seconds before trying to find the receiver again |
+| `RetryDelays` | `[3, 10, 30]` | Minimum wait after each playback failure. The last delay repeats. |
+
+Use positive whole seconds and a non-empty retry array. Restart the monitor
+to apply changes. Read-only diagnostic samples retain their three-second interval.
+
 ## Run
 
 Check with the headset on (expect State=1) and off (expect State=0).
@@ -69,11 +85,11 @@ The connected response was verified on 02CC. Verify other firmware before enabli
 Unplugging the receiver, a timeout or an unexpected reply leaves playback unchanged.
 See `.runtime/AudioSwitch.log` for missing receivers, HID access errors, timeouts,
 unexpected replies and playback failures. The separate Cloud III script
-for 05B7 is not invoked by this monitor.
+for 05B7 lives in `experimental/hyperx_status-cloud3.py` and runs independently.
 
 ## Tests
 
-After setup, run `python -B tests/test_status.py` and
+After setup, run `python -B -m unittest discover -s tests -v` and
 `powershell.exe -NoProfile -File tests/routing.ps1`. Both use simulated device data.
 
 ## License

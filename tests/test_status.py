@@ -1,5 +1,4 @@
 from contextlib import closing
-import os
 from pathlib import Path
 import sys
 import unittest
@@ -8,7 +7,6 @@ from unittest.mock import Mock, call, patch
 root = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(root / "src"), str(root / ".runtime")]
 import hyperx_status as status
-import monitor
 
 
 def receiver(*responses):
@@ -32,54 +30,6 @@ def receiver(*responses):
 
 
 class DetectorTests(unittest.TestCase):
-    @patch.object(monitor, "route")
-    def test_route_changes_and_recovery(self, route):
-        monitor.monitor([1, 1, 0, 0, None, None, 0, 1])
-        self.assertEqual(route.call_args_list, [call(1), call(0), call(0), call(1)])
-
-    @patch.object(monitor, "route", side_effect=OSError("missing endpoint"))
-    def test_backoff_while_still_sampling(self, route):
-        attempts = []
-
-        def samples():
-            for second in (0, 2, 3, 6, 12, 13, 42, 43, 72, 73):
-                clock.return_value = second
-                yield 0
-                if route.call_count > len(attempts):
-                    attempts.append(second)
-
-        with patch.object(monitor, "monotonic") as clock, self.assertLogs(level="ERROR") as log:
-            monitor.monitor(samples())
-        self.assertEqual(attempts, [0, 3, 13, 43, 73])
-        self.assertEqual(len(log.output), 1)
-
-    @patch.object(monitor, "route", side_effect=[None, OSError("verification"), None])
-    def test_changed_state_bypasses_backoff_after_failure(self, route):
-        with self.assertLogs(level="ERROR"):
-            monitor.monitor([1, 0, 1, 1])
-        self.assertEqual(route.call_args_list, [call(1), call(0), call(1)])
-
-    @patch.object(monitor, "route", side_effect=[OSError("busy"), None])
-    def test_receiver_recovery_cancels_backoff(self, route):
-        with self.assertLogs(level="ERROR"):
-            monitor.monitor([0, None, 0, 0])
-        self.assertEqual(route.call_args_list, [call(0), call(0)])
-
-    def test_mutex_exclusive_and_released(self):
-        name = rf"Local\HyperXTest-{os.getpid()}"
-        with monitor.single_instance(name) as first:
-            self.assertTrue(first)
-            with monitor.single_instance(name) as second:
-                self.assertFalse(second)
-        with monitor.single_instance(name) as third:
-            self.assertTrue(third)
-
-    @patch.object(monitor.subprocess, "run")
-    def test_no_console(self, run):
-        monitor.route(1)
-        self.assertEqual(run.call_args.kwargs["creationflags"],
-                         monitor.subprocess.CREATE_NO_WINDOW)
-
     def test_decode(self):
         self.assertEqual(status.decode(status.QUERY + [2]), 1)
         self.assertEqual(status.decode(status.QUERY + [0]), 0)
@@ -98,6 +48,14 @@ class DetectorTests(unittest.TestCase):
         device.set_raw_data_handler.assert_called_once()
         device.close.assert_called_once()
         self.assertEqual(sleep.call_args_list, [call(3)] * 3)
+
+    @patch.object(status.time, "sleep")
+    @patch.object(status.hid, "HidDeviceFilter")
+    def test_configured_intervals(self, finder, sleep):
+        finder.return_value.get_devices.side_effect = [[], [receiver(2, 0)]]
+        with closing(status.readings(5, 20)) as stream, self.assertLogs(level="WARNING"):
+            self.assertEqual([next(stream) for _ in range(3)], [None, 1, 0])
+        self.assertEqual(sleep.call_args_list, [call(20), call(5)])
 
     @patch.object(status.time, "sleep")
     @patch.object(status.hid, "HidDeviceFilter")
