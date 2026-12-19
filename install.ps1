@@ -51,9 +51,20 @@ try {
 }
 if ($AutoStart) {
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $action = New-ScheduledTaskAction -Execute $hostExe -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "' + $scriptPath + '"')
+    $pythonw = Join-Path (Split-Path $exe) 'pythonw.exe'
+    if (!(Test-Path -LiteralPath $pythonw -PathType Leaf)) { throw 'Auto-start requires pythonw.exe beside python.exe' }
+    $action = New-ScheduledTaskAction -Execute $pythonw -Argument ('-I -B "' + (Join-Path $PSScriptRoot 'src\monitor.py') + '"')
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1)
+    $existing = Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq 'HyperX Audio Switch'
+    if ($existing) {
+        $oldArgs = '-NoProfile -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "' + $scriptPath + '"'
+        if ($existing.Actions.Count -ne 1 -or $existing.Actions[0].Arguments -notin $oldArgs,$action.Arguments -or $existing.Principal.RunLevel -ne 'Limited') {
+            throw 'Refusing to replace a different task.'
+        }
+        Set-ScheduledTask -TaskName $existing.TaskName -TaskPath '\' -Action $action -Settings $settings
+        return
+    }
     Register-ScheduledTask -TaskName 'HyperX Audio Switch' -Action $action -Trigger $trigger -Principal $principal -Settings $settings
 }

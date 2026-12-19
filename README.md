@@ -5,6 +5,15 @@ This monitor checks the wireless connection every three seconds and sets
 the default playback device on startup and on confirmed state changes.
 It leaves the microphone and communications default alone.
 
+The login task runs one windowless pythonw.exe process. It invokes PowerShell
+with CREATE_NO_WINDOW only to apply or verify a route at startup, on a change,
+after recovery or when retrying a failed switch.
+The worker keeps the HID interface open between queries. If the receiver
+is missing or stops responding (for example after resume), it releases the
+handle and retries discovery every 15 seconds. Unknown states leave audio
+unchanged. The first valid reading after recovery rechecks the output.
+The task retries a failed monitor up to five times at one-minute intervals.
+
 ## Setup
 
 Use Windows PowerShell 5.1 and Python 3.8+ in a trusted, user-owned checkout.
@@ -31,10 +40,13 @@ For other devices supply unique literal substrings. A failed match lists playbac
 ## Run
 
 Check with the headset on (expect State=1) and off (expect State=0).
+To observe several readings in one session without switching audio, run
+`.\src\AudioSwitch.ps1 -Check -Samples 5`.
 Run the monitor interactively with `.\src\AudioSwitch.ps1` and stop with Ctrl+C.
 To register a limited, current-user task for the next login, use
 `.\install.ps1 -AutoStart` with the same device and Python options as setup.
-An existing task is not silently replaced. Restart a running monitor after reconfiguration.
+Auto-start needs pythonw.exe beside python.exe. Setup can update this checkout's
+existing task. Restart a running monitor after reconfiguration.
 
 Run `.\uninstall.ps1` to stop and unregister this checkout's task.
 It retains local files. After stopping all monitors, you can remove the

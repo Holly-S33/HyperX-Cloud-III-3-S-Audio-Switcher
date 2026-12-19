@@ -1,30 +1,86 @@
-﻿from pathlib import Path
+from contextlib import closing
+from pathlib import Path
 import sys
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 root = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(root / "src"), str(root / ".runtime")]
 import hyperx_status as status
+import monitor
+
+
+def receiver(*responses):
+    device = Mock(product_id=0x02CC)
+    device.hid_caps.usage_page = 448
+    device.hid_caps.output_report_byte_length = 64
+    report = Mock(report_id=12)
+    device.find_output_reports.return_value = [report]
+    replies = iter(responses)
+
+    def send(payload):
+        response = next(replies)
+        if isinstance(response, Exception):
+            raise response
+        if response is not None:
+            callback = device.set_raw_data_handler.call_args.args[0]
+            callback(status.QUERY + [response])
+
+    report.send.side_effect = send
+    return device
 
 
 class DetectorTests(unittest.TestCase):
+    @patch.object(monitor.logging, "warning")
+    @patch.object(monitor, "route")
+    def test_route_changes_and_recovery(self, route, warning):
+        monitor.monitor([1, 1, 0, 0, None, None, 0, 1])
+        self.assertEqual(route.call_args_list, [call(1), call(0), call(0), call(1)])
+        warning.assert_called_once()
+
+    @patch.object(monitor.subprocess, "run")
+    def test_no_console(self, run):
+        monitor.route(1)
+        self.assertEqual(run.call_args.kwargs["creationflags"],
+                         monitor.subprocess.CREATE_NO_WINDOW)
+
     def test_decode(self):
         self.assertEqual(status.decode(status.QUERY + [2]), 1)
         self.assertEqual(status.decode(status.QUERY + [0]), 0)
         for data in ([], status.QUERY, [12] * 7, status.QUERY + [99]):
             self.assertIsNone(status.decode(data))
 
-    def test_timeout(self):
-        device = Mock()
-        device.hid_caps.usage_page = 448
-        device.hid_caps.output_report_byte_length = 64
-        report = Mock(report_id=12)
-        device.find_output_reports.return_value = [report]
-        with patch.object(status, "Event") as event:
-            event.return_value.wait.return_value = False
-            self.assertIsNone(status.query(device))
-        report.send.assert_called_once_with(status.QUERY + [0] * 58)
+    @patch.object(status.time, "sleep")
+    @patch.object(status.hid, "HidDeviceFilter")
+    def test_reuse(self, finder, sleep):
+        device = receiver(2, 2, 0, 2)
+        finder.return_value.get_devices.return_value = [device]
+        with closing(status.readings()) as stream:
+            self.assertEqual([next(stream) for _ in range(4)], [1, 1, 0, 1])
+        finder.assert_called_once()
+        device.open.assert_called_once()
+        device.set_raw_data_handler.assert_called_once()
+        device.close.assert_called_once()
+        self.assertEqual(sleep.call_args_list, [call(3)] * 3)
+
+    @patch.object(status.time, "sleep")
+    @patch.object(status.hid, "HidDeviceFilter")
+    def test_reconnect(self, finder, sleep):
+        old = receiver(2, OSError("unplugged"))
+        new = receiver(0)
+        finder.return_value.get_devices.side_effect = [[old], [], [new]]
+        with closing(status.readings()) as stream:
+            self.assertEqual([next(stream) for _ in range(4)], [1, None, None, 0])
+        old.close.assert_called_once()
+        new.close.assert_called_once()
+        self.assertEqual(sleep.call_args_list, [call(3), call(15), call(15)])
+
+    @patch.object(status.time, "sleep")
+    def test_timeout_does_not_reuse_previous_answer(self, sleep):
+        device = receiver(2, None)
+        self.assertEqual(list(status.session(device)), [1])
+        report = device.find_output_reports.return_value[0]
+        report.send.assert_called_with(status.QUERY + [0] * 58)
         device.close.assert_called_once()
 
 

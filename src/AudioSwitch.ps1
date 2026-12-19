@@ -1,32 +1,30 @@
-﻿param([switch]$Check, [string]$ConfigPath)
+﻿param(
+    [switch]$Check,
+    [string]$ConfigPath,
+    [ValidateRange(1, 1000)][int]$Samples = 1,
+    [ValidateSet('0','1')][string]$State
+)
 $ErrorActionPreference = 'Stop'
-. "$PSScriptRoot\Playback.ps1"
 $runtime = Join-Path (Split-Path $PSScriptRoot) '.runtime'
 if (!$ConfigPath) { $ConfigPath = "$runtime\config.json" }
 $config = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if (!$Check -and !$PSBoundParameters.ContainsKey('State')) {
+    & $config.Python -I -B "$PSScriptRoot\monitor.py"
+    if ($LASTEXITCODE -ne 0) { throw 'Monitor failed. See .runtime\AudioSwitch.log' }
+    return
+}
+. "$PSScriptRoot\Playback.ps1"
 Import-Module "$runtime\audio\AudioDeviceCmdlets.psd1"
+if ($PSBoundParameters.ContainsKey('State')) {
+    Invoke-PlaybackRoute $config $State -Check:$Check
+    return
+}
 $previousPath = $env:PYTHONPATH
 try {
     $env:PYTHONPATH = $runtime
-    $lastState = $null
-    $lastErrorText = ''
-    do {
-        try {
-            $state = & $config.Python -B -s "$PSScriptRoot\hyperx_status.py"
-            if ($LASTEXITCODE -ne 0 -or $state -notin '0','1') { throw 'Headset status unavailable' }
-            if ($state -ne $lastState) {
-                Invoke-PlaybackRoute $config $state -Check:$Check
-                if ($Check) { return }
-                $lastState = $state
-            }
-            $lastErrorText = ''
-        } catch {
-            if ($Check) { throw }
-            if ($lastErrorText -ne $_.Exception.Message) {
-                $lastErrorText = $_.Exception.Message
-                Add-Content -LiteralPath "$runtime\AudioSwitch.log" -Value "$(Get-Date -Format s) $lastErrorText"
-            }
-        }
-        Start-Sleep -Seconds 3
-    } while ($true)
+    & $config.Python -B -s "$PSScriptRoot\hyperx_status.py" --count $Samples | ForEach-Object {
+        if ($_ -notin '0','1') { throw 'Headset status unavailable' }
+        Invoke-PlaybackRoute $config $_ -Check
+    }
+    if ($LASTEXITCODE -ne 0) { throw "Detector exited ($LASTEXITCODE)" }
 } finally { $env:PYTHONPATH = $previousPath }
