@@ -13,6 +13,13 @@ is missing or stops responding (for example after resume), it releases the
 handle and retries discovery every 15 seconds. Unknown states leave audio
 unchanged. The first valid reading after recovery rechecks the output.
 The task retries a failed monitor up to five times at one-minute intervals.
+Only one monitor runs per Windows user. Starting another copy exits without
+opening the receiver. Read-only checks remain available.
+
+If changing or verifying playback fails, the monitor discards the cached result.
+It keeps polling and retries on the first sample after 3, then 10, then 30 seconds
+(30 seconds thereafter). A changed headset state or receiver recovery bypasses
+the delay. Repeated identical failures are logged once until recovery.
 
 ## Setup
 
@@ -60,7 +67,8 @@ The detector targets USB 03F0:02CC and 03F0:06BE, HID usage page 0x1C0,
 `0C 02 03 01 00 02` and expects the same prefix followed by 2 (on) or 0 (off).
 The connected response was verified on 02CC. Verify other firmware before enabling auto-start.
 Unplugging the receiver, a timeout or an unexpected reply leaves playback unchanged.
-See .runtime/AudioSwitch.log for monitoring errors. The separate Cloud III script
+See `.runtime/AudioSwitch.log` for missing receivers, HID access errors, timeouts,
+unexpected replies and playback failures. The separate Cloud III script
 for 05B7 is not invoked by this monitor.
 
 ## Tests

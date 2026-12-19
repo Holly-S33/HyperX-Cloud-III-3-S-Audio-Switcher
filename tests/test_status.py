@@ -1,4 +1,5 @@
 from contextlib import closing
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -31,12 +32,47 @@ def receiver(*responses):
 
 
 class DetectorTests(unittest.TestCase):
-    @patch.object(monitor.logging, "warning")
     @patch.object(monitor, "route")
-    def test_route_changes_and_recovery(self, route, warning):
+    def test_route_changes_and_recovery(self, route):
         monitor.monitor([1, 1, 0, 0, None, None, 0, 1])
         self.assertEqual(route.call_args_list, [call(1), call(0), call(0), call(1)])
-        warning.assert_called_once()
+
+    @patch.object(monitor, "route", side_effect=OSError("missing endpoint"))
+    def test_backoff_while_still_sampling(self, route):
+        attempts = []
+
+        def samples():
+            for second in (0, 2, 3, 6, 12, 13, 42, 43, 72, 73):
+                clock.return_value = second
+                yield 0
+                if route.call_count > len(attempts):
+                    attempts.append(second)
+
+        with patch.object(monitor, "monotonic") as clock, self.assertLogs(level="ERROR") as log:
+            monitor.monitor(samples())
+        self.assertEqual(attempts, [0, 3, 13, 43, 73])
+        self.assertEqual(len(log.output), 1)
+
+    @patch.object(monitor, "route", side_effect=[None, OSError("verification"), None])
+    def test_changed_state_bypasses_backoff_after_failure(self, route):
+        with self.assertLogs(level="ERROR"):
+            monitor.monitor([1, 0, 1, 1])
+        self.assertEqual(route.call_args_list, [call(1), call(0), call(1)])
+
+    @patch.object(monitor, "route", side_effect=[OSError("busy"), None])
+    def test_receiver_recovery_cancels_backoff(self, route):
+        with self.assertLogs(level="ERROR"):
+            monitor.monitor([0, None, 0, 0])
+        self.assertEqual(route.call_args_list, [call(0), call(0)])
+
+    def test_mutex_exclusive_and_released(self):
+        name = rf"Local\HyperXTest-{os.getpid()}"
+        with monitor.single_instance(name) as first:
+            self.assertTrue(first)
+            with monitor.single_instance(name) as second:
+                self.assertFalse(second)
+        with monitor.single_instance(name) as third:
+            self.assertTrue(third)
 
     @patch.object(monitor.subprocess, "run")
     def test_no_console(self, run):
@@ -69,8 +105,10 @@ class DetectorTests(unittest.TestCase):
         old = receiver(2, OSError("unplugged"))
         new = receiver(0)
         finder.return_value.get_devices.side_effect = [[old], [], [new]]
-        with closing(status.readings()) as stream:
+        with closing(status.readings()) as stream, self.assertLogs(level="WARNING") as log:
             self.assertEqual([next(stream) for _ in range(4)], [1, None, None, 0])
+        self.assertIn("unplugged", log.output[0])
+        self.assertIn("not found", log.output[1])
         old.close.assert_called_once()
         new.close.assert_called_once()
         self.assertEqual(sleep.call_args_list, [call(3), call(15), call(15)])
@@ -78,10 +116,27 @@ class DetectorTests(unittest.TestCase):
     @patch.object(status.time, "sleep")
     def test_timeout_does_not_reuse_previous_answer(self, sleep):
         device = receiver(2, None)
-        self.assertEqual(list(status.session(device)), [1])
+        stream = status.session(device)
+        self.assertEqual(next(stream), 1)
+        with self.assertRaises(TimeoutError):
+            next(stream)
         report = device.find_output_reports.return_value[0]
         report.send.assert_called_with(status.QUERY + [0] * 58)
         device.close.assert_called_once()
+
+    @patch.object(status.time, "sleep")
+    @patch.object(status.hid, "HidDeviceFilter")
+    def test_diagnostics_deduplicate_and_reset_after_recovery(self, finder, sleep):
+        finder.return_value.get_devices.side_effect = [
+            [], [], PermissionError("blocked"), [receiver(99)], [receiver(2, 99)]
+        ]
+        with closing(status.readings()) as stream, self.assertLogs(level="WARNING") as log:
+            self.assertEqual([next(stream) for _ in range(6)], [None, None, None, None, 1, None])
+        self.assertEqual(len(log.output), 4)
+        self.assertIn("not found", log.output[0])
+        self.assertIn("blocked", log.output[1])
+        self.assertIn("Unexpected", log.output[2])
+        self.assertEqual(log.output[2], log.output[3])
 
 
 if __name__ == "__main__":

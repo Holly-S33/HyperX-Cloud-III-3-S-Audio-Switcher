@@ -1,6 +1,7 @@
 """Read one headset state, or stream states from a persistent HID session."""
 import argparse
 from contextlib import closing
+import logging
 import sys
 from threading import Event
 import time
@@ -21,13 +22,16 @@ def decode(data):
 def session(device):
     ready = Event()
     status = None
+    unexpected = None
 
     def handler(data):
-        nonlocal status
+        nonlocal status, unexpected
         value = decode(data)
         if value is not None:
             status = value
             ready.set()
+        elif data and data[0] == QUERY[0]:
+            unexpected = bytes(data[:7]).hex(" ")
 
     try:
         device.open()
@@ -40,10 +44,13 @@ def session(device):
             return
         device.set_raw_data_handler(handler)
         while True:
+            unexpected = None
             ready.clear()
             report.send(QUERY + [0] * (64 - len(QUERY)))
             if not ready.wait(1):
-                return
+                if unexpected is not None:
+                    raise ValueError(f"Unexpected status reply: {unexpected}")
+                raise TimeoutError("No HID response within one second")
             yield status
             time.sleep(POLL_SECONDS)
     finally:
@@ -51,18 +58,26 @@ def session(device):
 
 
 def readings():
+    last_problem = None
     while True:
         try:
-            devices = hid.HidDeviceFilter(vendor_id=0x03F0).get_devices()
-        except Exception:
+            devices = [d for d in hid.HidDeviceFilter(vendor_id=0x03F0).get_devices()
+                       if d.product_id in PRODUCTS]
+            problem = "No compatible HID interface" if devices else "Receiver not found"
+        except Exception as exc:
+            problem = f"HID enumeration failed: {exc}"
             devices = []
         for device in devices:
-            if device.product_id in PRODUCTS:
-                try:
-                    yield from session(device)
-                except Exception:
-                    # An unplug or resume can invalidate an open HID handle.
-                    continue
+            try:
+                with closing(session(device)) as stream:
+                    for value in stream:
+                        last_problem = None
+                        yield value
+            except Exception as exc:
+                problem = f"HID {device.product_id:04X} {type(exc).__name__}: {exc}"
+        if problem != last_problem:
+            logging.warning("%s", problem)
+            last_problem = problem
         yield None
         time.sleep(RETRY_SECONDS)
 
